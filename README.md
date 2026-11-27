@@ -1,14 +1,16 @@
 # Feedback Intelligence – Serverless AI Backend
 
-A reference implementation of an event-driven feedback-processing backend:
+A serverless backend for processing customer feedback asynchronously and extracting structured insights using a large language model.
 
-1. `POST /feedback` is exposed through Amazon API Gateway.
-2. The API Lambda validates the request and publishes it to Amazon SQS.
-3. An SQS-triggered worker Lambda calls an OpenAI-compatible LLM API.
-4. Structured sentiment and insight results are stored in DynamoDB.
-5. Lambda logs and metrics are available in CloudWatch; failed SQS messages are routed to a dead-letter queue (DLQ).
+The application uses AWS managed services to handle feedback ingestion, asynchronous processing, AI-based analysis, and persistent storage.
 
 ## Architecture
+
+1. Amazon API Gateway exposes the `POST /feedback` endpoint.
+2. An ingestion Lambda validates incoming requests and publishes messages to Amazon SQS.
+3. An SQS-triggered worker Lambda processes feedback and calls an OpenAI-compatible chat-completions API.
+4. Extracted sentiment and insights are stored in Amazon DynamoDB.
+5. Amazon CloudWatch captures Lambda logs and metrics. Messages that repeatedly fail processing are routed to a dead-letter queue (DLQ).
 
 ```text
 Client
@@ -17,23 +19,35 @@ Client
 API Gateway (HTTP API)
   |
   v
-Ingestion Lambda -----> SQS feedback queue -----> Worker Lambda
+Ingestion Lambda -----> SQS Feedback Queue -----> Worker Lambda
                                                     |
                                                     +----> LLM API
                                                     |
                                                     +----> DynamoDB
-  CloudWatch Logs / Metrics                         |
-  SQS redrive policy <----- DLQ <-------------------+
+
+CloudWatch Logs / Metrics
+SQS Redrive Policy -----> Dead-Letter Queue
 ```
+
+## Technology Stack
+
+- **Backend:** Node.js
+- **Compute:** AWS Lambda
+- **API Management:** Amazon API Gateway
+- **Messaging:** Amazon SQS
+- **Database:** Amazon DynamoDB
+- **Monitoring:** Amazon CloudWatch
+- **AI Integration:** OpenAI-compatible LLM API
+- **Infrastructure:** AWS SAM, CloudFormation
 
 ## Requirements
 
-- Node.js 22+
+- Node.js 22 or later
 - AWS CLI configured with credentials
 - AWS SAM CLI
-- An API key for an OpenAI-compatible chat-completions endpoint
+- API key for an OpenAI-compatible chat-completions endpoint
 
-## Configure
+## Configuration
 
 Copy the example environment file:
 
@@ -41,25 +55,46 @@ Copy the example environment file:
 cp .env.example .env
 ```
 
-Set `LLM_API_KEY` and, if needed, `LLM_BASE_URL` and `LLM_MODEL`.
+Configure the following variables:
 
-The deployed Lambda receives these values from CloudFormation parameters. Do not commit `.env` or real API keys.
+- `LLM_API_KEY`
+- `LLM_BASE_URL` (optional)
+- `LLM_MODEL` (optional)
 
-## Deploy with AWS SAM
+Never commit `.env` files containing credentials or API keys.
+
+## Deployment
+
+Build the application:
 
 ```bash
 sam build
+```
+
+Deploy using AWS SAM:
+
+```bash
 sam deploy --guided
 ```
 
-During guided deployment, provide:
-- `LlmApiKey`: your LLM API key
-- `LlmBaseUrl`: defaults to `https://api.openai.com/v1`
-- `LlmModel`: defaults to `gpt-4o-mini`
+During deployment, configure:
 
-The stack creates an HTTP API, two Lambda functions, an SQS queue and DLQ, a DynamoDB table, IAM roles, and CloudWatch log groups. Review `template.yaml` and your AWS account's costs before deploying.
+- `LlmApiKey`: LLM API key
+- `LlmBaseUrl`: Defaults to `https://api.openai.com/v1`
+- `LlmModel`: Defaults to `gpt-4o-mini`
 
-After deployment, copy the `ApiUrl` output and submit feedback:
+The infrastructure template provisions:
+
+- HTTP API
+- Ingestion and worker Lambda functions
+- SQS feedback queue and dead-letter queue
+- DynamoDB table
+- IAM roles and permissions
+- CloudWatch log groups
+
+Review the infrastructure template and estimated AWS costs before deployment.
+
+After deployment, use the `ApiUrl` output to submit feedback:
 
 ```bash
 curl -X POST "$API_URL/feedback" \
@@ -71,31 +106,13 @@ curl -X POST "$API_URL/feedback" \
   }'
 ```
 
-A successful request returns `202 Accepted` with a `feedbackId`. Processing is asynchronous. The worker stores the result in DynamoDB.
-
-## Example response
-
-```json
-{
-  "feedbackId": "generated-uuid",
-  "status": "QUEUED"
-}
-```
-
-## Local checks
-
-```bash
-npm install
-npm test
-```
-
-The tests cover request validation and LLM response parsing. They do not call AWS or a live LLM.
+A successful request returns `202 Accepted` with a feedback ID. Processing happens asynchronously.
 
 ## API
 
-### `POST /feedback`
+### POST /feedback
 
-Request:
+Example request:
 
 ```json
 {
@@ -105,29 +122,70 @@ Request:
 }
 ```
 
-Rules:
-- `customerId`: required string, 1–100 characters
-- `text`: required string, 1–5000 characters
-- `source`: optional string, up to 100 characters
+Validation rules:
 
-Response: `202 Accepted`
+- `customerId`: Required string, 1–100 characters
+- `text`: Required string, 1–5000 characters
+- `source`: Optional string, up to 100 characters
 
-### Stored record
+Response:
 
-The DynamoDB item includes the feedback ID, customer ID, original feedback, source, processing status, extracted sentiment, summary, topics, and timestamps.
+```json
+{
+  "feedbackId": "generated-uuid",
+  "status": "QUEUED"
+}
+```
 
-## Reliability and operational notes
+HTTP status: `202 Accepted`
 
-- SQS decouples request ingestion from slower LLM processing.
-- The SQS event source mapping uses partial batch failure reporting, so only failed messages are retried.
-- A redrive policy sends repeatedly failing messages to a DLQ.
-- Lambda logs are written to CloudWatch.
-- The worker uses bounded request timeouts and validates the LLM's structured response before storing it.
-- SQS delivery is at-least-once. This starter does not guarantee exactly-once LLM execution; duplicate deliveries can cause repeated model calls. Add a DynamoDB idempotency/lease design before claiming exactly-once processing.
-- Configure alarms, dashboards, WAF/rate limits, authentication, data-retention policies, encryption requirements, and private networking according to your production threat model.
-- The sample HTTP API is intentionally a learning/demo endpoint. Do not expose customer data publicly without adding authentication and abuse protection.
+## Data Storage
 
-## Project structure
+The DynamoDB record includes:
+
+- Feedback ID
+- Customer ID
+- Original feedback text
+- Source
+- Processing status
+- Extracted sentiment
+- Summary
+- Topics
+- Timestamps
+
+## Reliability and Monitoring
+
+- SQS decouples request ingestion from slower AI processing.
+- Partial batch failure reporting allows failed messages to be retried independently.
+- An SQS redrive policy routes repeatedly failing messages to a dead-letter queue.
+- Lambda execution logs are available through CloudWatch.
+- The worker uses bounded request timeouts and validates structured LLM responses before storing results.
+- SQS provides at-least-once delivery. Duplicate deliveries can cause repeated LLM calls; exactly-once model execution is not guaranteed.
+- Production deployments should include authentication, rate limiting, monitoring alarms, dashboards, encryption, and appropriate data-retention policies.
+
+## Local Development
+
+Install dependencies:
+
+```bash
+npm install
+```
+
+Run tests:
+
+```bash
+npm test
+```
+
+Run syntax checks:
+
+```bash
+npm run check
+```
+
+The automated tests cover request validation and LLM response parsing. They do not call AWS or a live LLM endpoint.
+
+## Project Structure
 
 ```text
 src/
@@ -138,14 +196,18 @@ src/
     validation.mjs
     llm.mjs
     response.mjs
+
 tests/
   validation.test.mjs
   llm.test.mjs
+
 template.yaml
 samconfig.toml.example
 .env.example
 ```
 
-## Important
+## Deployment Status
 
-This is a clean reference implementation you can study, test, and adapt. Before publishing it as your own completed work, verify it against the AWS resources and implementation you actually built. Do not claim production traffic, performance benchmarks, or security controls that you have not tested.
+The repository contains the application code, AWS infrastructure template, and local tests. Local tests and syntax checks can be run using the commands above.
+
+AWS deployment, live LLM integration, and production operation require separate verification in the target AWS environment.
