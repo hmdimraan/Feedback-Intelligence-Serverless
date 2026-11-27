@@ -1,0 +1,8 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "feedback-intelligence"
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+parameter_overrides = "LlmApiKey=replace-me LlmBaseUrl=https://api.openai.com/v1 LlmModel=gpt-4o-mini"

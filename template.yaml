@@ -1,0 +1,141 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Event-driven serverless feedback analysis backend.
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures:
+      - arm64
+    MemorySize: 256
+    Timeout: 15
+    Tracing: Active
+    Environment:
+      Variables:
+        LOG_LEVEL: INFO
+
+Parameters:
+  LlmApiKey:
+    Type: String
+    NoEcho: true
+    Description: API key for an OpenAI-compatible chat completions endpoint.
+  LlmBaseUrl:
+    Type: String
+    Default: https://api.openai.com/v1
+  LlmModel:
+    Type: String
+    Default: gpt-4o-mini
+
+Resources:
+  FeedbackTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: feedbackId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: feedbackId
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  FeedbackDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+
+  FeedbackQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 180
+      MessageRetentionPeriod: 345600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt FeedbackDeadLetterQueue.Arn
+        maxReceiveCount: 4
+
+  FeedbackHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowMethods:
+          - POST
+          - OPTIONS
+      AllowHeaders:
+        - content-type
+      AllowOrigins:
+        - '*'
+
+  IngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/ingest.handler
+      Timeout: 10
+      Environment:
+        Variables:
+          FEEDBACK_QUEUE_URL: !Ref FeedbackQueue
+      Policies:
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt FeedbackQueue.QueueName
+      Events:
+        SubmitFeedback:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FeedbackHttpApi
+            Path: /feedback
+            Method: POST
+
+  ProcessFeedbackFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/process-feedback.handler
+      Timeout: 90
+      MemorySize: 512
+      Environment:
+        Variables:
+          FEEDBACK_TABLE_NAME: !Ref FeedbackTable
+          LLM_API_KEY: !Ref LlmApiKey
+          LLM_BASE_URL: !Ref LlmBaseUrl
+          LLM_MODEL: !Ref LlmModel
+      Policies:
+        - SQSPollerPolicy:
+            QueueName: !GetAtt FeedbackQueue.QueueName
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FeedbackTable
+      Events:
+        FeedbackMessages:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt FeedbackQueue.Arn
+            BatchSize: 5
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+  IngestLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${IngestFunction}
+      RetentionInDays: 30
+
+  ProcessLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ProcessFeedbackFunction}
+      RetentionInDays: 30
+
+Outputs:
+  ApiUrl:
+    Description: HTTP API base URL.
+    Value: !Sub https://${FeedbackHttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  FeedbackTableName:
+    Value: !Ref FeedbackTable
+  FeedbackQueueUrl:
+    Value: !Ref FeedbackQueue
+  FeedbackDlqUrl:
+    Value: !Ref FeedbackDeadLetterQueue

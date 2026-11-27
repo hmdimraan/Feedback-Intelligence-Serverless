@@ -1,0 +1,19 @@
+{
+  "name": "feedback-intelligence-serverless-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Event-driven serverless feedback analysis backend using AWS Lambda, API Gateway, SQS, DynamoDB and an LLM API.",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/handlers/ingest.mjs && node --check src/handlers/process-feedback.mjs && node --check src/lib/llm.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sqs": "^3.800.0",
+    "@aws-sdk/client-dynamodb": "^3.800.0",
+    "@aws-sdk/lib-dynamodb": "^3.800.0"
+  }
+}
